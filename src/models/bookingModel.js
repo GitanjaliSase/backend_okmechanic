@@ -1,244 +1,281 @@
 // models/bookingModel.js
-// 🚨 FIX: Import the pool directly (not a destructured { query })
-const pool = require('../config/db'); 
-
-
-async function fetchUserDetails(userId) {
-    console.log(`[Model:User] Executing fetchUserDetails for user_id: ${userId}`);
-    try {
-        // Use pool.query() directly
-        const [rows] = await pool.query('SELECT name, email, phone FROM users WHERE user_id = ?', [userId]);
-
-        if (rows.length === 0) {
-            console.error('[Model:User] SQL result: No rows found.');
-            throw new Error('User not found'); 
-        }
-
-        console.log(`[Model:User] SQL success. Found user: ${rows[0].name}`);
-        return {
-            firstname: rows[0].name,
-            email: rows[0].email,
-            phone: rows[0].phone
-        };
-    } catch (sqlError) {
-        console.error(`[Model:User] SQL EXECUTION ERROR: ${sqlError.message}`);
-        // Re-throw the error as a generic database access error
-        throw new Error('Database access error during user lookup.');
-    }
-}
-
-/**
- * Creates a booking record for COD (Cash) payment.
- * Statuses: payment_type='Cash', payment_status='Pending'.
- */
-async function createBookingCash(bookingData) {
-    console.log('[Model:Booking] Executing createBookingCash (INSERT SQL).');
-    const sql = `
-        INSERT INTO bookings (
-            user_id, bike_brand, bike_model, service_type, service_id, issue_description,
-            pickup_drop, inspection_charge, payment_type, payu_txnid,
-            payment_status, booking_status, assigned_store_id, service_date,
-            service_time_slot, vehicle_number, kilometer, engine_number,
-            chassis_number, total_amount, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-    
-    const values = [
-        bookingData.user_id, bookingData.bike_brand, bookingData.bike_model, 
-        bookingData.service_type, bookingData.service_id, bookingData.issue_description,
-        bookingData.pickup_drop, bookingData.inspection_charge, 
-        'Cash', null, 'Pending', 'Pending', 
-        null, bookingData.service_date, bookingData.service_time_slot, 
-        bookingData.vehicle_number, bookingData.kilometer, bookingData.engine_number, 
-        bookingData.chassis_number, bookingData.total_amount, bookingData.user_id
-    ];
-
-    try {
-        // Use pool.query() directly
-        const [result] = await pool.query(sql, values); 
-        console.log(`[Model:Booking] SQL success. Inserted ID: ${result.insertId}`);
-        return result.insertId;
-    } catch (sqlError) {
-        console.error(`[Model:Booking] SQL EXECUTION ERROR: ${sqlError.message}`);
-        throw sqlError; 
-    }
-}
-
-
-
+const pool = require("../config/db");
 
 const BOOKING_SELECT_FIELDS = `
-    b.*, 
-    u.name AS user_name, 
-    u.phone AS user_phone, 
-    u.email AS user_email, 
-    u.alt_phone, 
-    u.address
+  b.*,
+  u.name AS user_name,
+  u.phone AS user_phone,
+  u.email AS user_email,
+  u.alt_phone,
+  u.address,
+  s.store_id AS store_id,
+  s.name AS store_name,
+  s.contact AS store_contact,
+  s.address AS store_address
 `;
+
 const BOOKING_JOIN_CLAUSE = `
-    FROM bookings b 
-    JOIN users u ON b.user_id = u.user_id
+  FROM bookings b
+  JOIN users u ON b.user_id = u.user_id LEFT JOIN stores s ON b.assigned_store_id = s.store_id
 `;
 
-async function getAllBookings() {
-    console.log('[Model:Booking] Executing SQL to fetch all bookings with user details.');
-    try {
-        const sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE} ORDER BY b.created_at DESC`;
-        const [rows] = await pool.query(sql);
-        return rows;
-    } catch (sqlError) {
-        console.error(`[Model:Booking] SQL ERROR (All with User): ${sqlError.message}`);
-        throw new Error('Database error retrieving all bookings.');
-    }
+async function fetchUserDetails(userId) {
+  const [rows] = await pool.query(
+    "SELECT name, email, phone FROM users WHERE user_id = ?",
+    [userId]
+  );
+
+  if (!rows.length) throw new Error("User not found");
+
+  return {
+    name: rows[0].name,
+    email: rows[0].email,
+    phone: rows[0].phone,
+  };
 }
-
-
-async function getBookingById(bookingId) {
-    console.log(`[Model:Booking] Executing SQL to fetch booking_id: ${bookingId} with user details.`);
-    try {
-        const sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE} WHERE b.booking_id = ?`;
-        const [rows] = await pool.query(sql, [bookingId]);
-        return rows[0]; // Return the single matching row
-    } catch (sqlError) {
-        console.error(`[Model:Booking] SQL ERROR (ByID with User): ${sqlError.message}`);
-        throw new Error('Database error retrieving booking by ID.');
-    }
-}
-
-
-async function getBookingsByUserId(userId) {
-    console.log(`[Model:Booking] Executing SQL to fetch bookings for user_id: ${userId} with user details.`);
-    try {
-        const sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE} WHERE b.user_id = ? ORDER BY b.created_at DESC`;
-        const [rows] = await pool.query(sql, [userId]);
-        return rows;
-    } catch (sqlError) {
-        console.error(`[Model:Booking] SQL ERROR (ByUserID with User): ${sqlError.message}`);
-        throw new Error('Database error retrieving bookings by User ID.');
-    }
-}
-
-
-
-async function searchBookings(criteria) {
-    console.log('[Model:Booking] Executing dynamic booking search.');
-    
-    let whereClauses = [];
-    let queryValues = [];
-
-    // Base query structure
-    let sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE}`;
-
-    // --- Dynamic Filtering ---
-
-    if (criteria.booking_status) {
-        whereClauses.push("b.booking_status = ?");
-        queryValues.push(criteria.booking_status);
-    }
-
-    if (criteria.payment_status) {
-        whereClauses.push("b.payment_status = ?");
-        queryValues.push(criteria.payment_status);
-    }
-    
-    if (criteria.from_date) {
-        // Search bookings created ON or AFTER this date
-        whereClauses.push("DATE(b.created_at) >= ?");
-        queryValues.push(criteria.from_date);
-    }
-
-    if (criteria.to_date) {
-        // Search bookings created ON or BEFORE this date
-        whereClauses.push("DATE(b.created_at) <= ?");
-        queryValues.push(criteria.to_date);
-    }
-    
-    if (criteria.user_id) {
-        whereClauses.push("b.user_id = ?");
-        queryValues.push(criteria.user_id);
-    }
-
-    if (criteria.q) { // General keyword search
-        // Search across bike brand, service type, and issue description, or user info
-        const keyword = `%${criteria.q}%`;
-        whereClauses.push(`
-            (b.bike_brand LIKE ? OR 
-             b.service_type LIKE ? OR 
-             b.issue_description LIKE ? OR
-             u.name LIKE ?)
-        `);
-        queryValues.push(keyword, keyword, keyword, keyword);
-    }
-
-    // --- Construct Final Query ---
-    if (whereClauses.length > 0) {
-        sql += " WHERE " + whereClauses.join(" AND ");
-    }
-
-    sql += " ORDER BY b.created_at DESC";
-    
-    console.log(`[Model:Booking] Final Search Query: ${sql}`);
-    console.log(`[Model:Booking] Query Values: ${queryValues}`);
-
-    try {
-        const [rows] = await pool.query(sql, queryValues);
-        return rows;
-    } catch (sqlError) {
-        console.error(`[Model:Booking] SQL EXECUTION ERROR (Search): ${sqlError.message}`);
-        throw new Error('Database error during search operation.');
-    }
-}
-
 
 /**
- * Updates the booking status and optionally the assigned store for a given booking ID.
- * @param {number} bookingId - The ID of the booking to update.
- * @param {string} newStatus - The new booking_status value.
- * @param {number | null} assignedStoreId - Optional new assigned_store_id.
+ * Create booking (header) + booking_items (multiple services) in a transaction.
+ * payment_type='Cash', payment_status='Pending', booking_status='Pending'
  */
-// models/bookingModel.js (Updated updateBookingStatus)
+async function createBookingCashWithItems(bookingData, services) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
 
-async function updateBookingStatus(bookingId, newStatus, assignedStoreId) {
-    let setClauses = [];
-    let queryValues = [];
-    
-    // Check and add newStatus if provided
-    if (newStatus !== undefined) {
-        setClauses.push("booking_status = ?");
-        queryValues.push(newStatus);
-    }
+    // 1) Insert booking header
+    const headerSql = `
+      INSERT INTO bookings (
+        user_id, bike_brand, bike_model, fuel_type, pincode,
+        service_type, issue_description, pickup_drop,
+        doorstep_flat_no, doorstep_area, doorstep_landmark, doorstep_city, doorstep_pincode,
+        inspection_charge, payment_type, payu_txnid, payment_status, booking_status, assigned_store_id,
+        service_date, service_time_slot,
+        vehicle_number, kilometer, engine_number, chassis_number,
+        total_amount, created_by
+      ) VALUES (
+        ?, ?, ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?,
+        ?, ?, ?, ?,
+        ?, ?
+      )
+    `;
 
-    // Check and add assignedStoreId if provided
-    if (assignedStoreId !== undefined) {
-        setClauses.push("assigned_store_id = ?");
-        queryValues.push(assignedStoreId);
-    }
-    
-    // CRITICAL: Ensure we have fields to update
-    if (setClauses.length === 0) {
-        return true; // Return true if nothing to update, or throw an error based on preference
-    }
+    const headerValues = [
+      bookingData.user_id,
+      bookingData.bike_brand,
+      bookingData.bike_model,
+      bookingData.fuel_type,
+      bookingData.pincode || null,
 
-    let sql = `UPDATE bookings SET ${setClauses.join(', ')} WHERE booking_id = ?`;
-    queryValues.push(bookingId);
+      bookingData.service_type,
+      bookingData.issue_description || null,
+      bookingData.pickup_drop,
 
-    try {
-        const [result] = await pool.query(sql, queryValues);
-        return result.affectedRows > 0;
-    } catch (sqlError) {
-        console.error(`[Model:Booking] SQL EXECUTION ERROR (Update Status): ${sqlError.message}`);
-        throw new Error('Database error during status update.');
-    }
+      bookingData.doorstep_flat_no || null,
+      bookingData.doorstep_area || null,
+      bookingData.doorstep_landmark || null,
+      bookingData.doorstep_city || null,
+      bookingData.doorstep_pincode || null,
+
+      bookingData.inspection_charge || 0.0,
+      "Cash",
+      null,
+      "Pending",
+      "Pending",
+      null, // assigned_store_id (admin assigns later)
+
+      bookingData.service_date,
+      bookingData.service_time_slot,
+
+      bookingData.vehicle_number || null,
+      bookingData.kilometer ?? null,
+      bookingData.engine_number || null,
+      bookingData.chassis_number || null,
+
+      bookingData.total_amount || 0.0,
+      bookingData.created_by || bookingData.user_id,
+    ];
+
+    const [result] = await conn.query(headerSql, headerValues);
+    const bookingId = result.insertId;
+
+    // 2) Insert booking items (multiple services)
+    const itemsSql = `
+      INSERT INTO booking_items (booking_id, service_id, service_name, quantity, price)
+      VALUES ?
+    `;
+
+    const itemsValues = services.map((s) => [
+      bookingId,
+      Number(s.service_id),
+      s.service_name || null,
+      Number(s.quantity || 1),
+      Number(s.price || 0),
+    ]);
+
+    await conn.query(itemsSql, [itemsValues]);
+
+    await conn.commit();
+    return bookingId;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
+async function getBookingItems(bookingId) {
+  const [rows] = await pool.query(
+    `SELECT booking_item_id, booking_id, service_id, service_name, quantity, price, created_at
+     FROM booking_items
+     WHERE booking_id = ?
+     ORDER BY booking_item_id ASC`,
+    [bookingId]
+  );
+  return rows;
+}
 
+async function getAllBookings() {
+  const sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE} ORDER BY b.created_at DESC`;
+  const [rows] = await pool.query(sql);
 
-module.exports = { 
-    createBookingCash, 
-    fetchUserDetails,
-    getAllBookings,
-    getBookingById,
-    getBookingsByUserId,
-    searchBookings,
-    updateBookingStatus
+  // attach items
+  for (const b of rows) {
+    b.items = await getBookingItems(b.booking_id);
+  }
+  return rows;
+}
+
+async function getBookingById(bookingId) {
+  const sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE} WHERE b.booking_id = ?`;
+  const [rows] = await pool.query(sql, [bookingId]);
+  if (!rows.length) return null;
+
+  const booking = rows[0];
+  booking.items = await getBookingItems(bookingId);
+  return booking;
+}
+
+async function getBookingsByUserId(userId) {
+  const sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE} WHERE b.user_id = ? ORDER BY b.created_at DESC`;
+  const [rows] = await pool.query(sql, [userId]);
+
+  for (const b of rows) {
+    b.items = await getBookingItems(b.booking_id);
+  }
+  return rows;
+}
+
+async function getBookingsByStoreId(storeId) {
+  const sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE} WHERE b.assigned_store_id = ? ORDER BY b.created_at DESC`;
+  const [rows] = await pool.query(sql, [storeId]);
+
+  for (const b of rows) {
+    b.items = await getBookingItems(b.booking_id);
+  }
+  return rows;
+}
+
+async function searchBookings(criteria) {
+  let whereClauses = [];
+  let queryValues = [];
+  let sql = `SELECT ${BOOKING_SELECT_FIELDS} ${BOOKING_JOIN_CLAUSE}`;
+
+  if (criteria.booking_status) {
+    whereClauses.push("b.booking_status = ?");
+    queryValues.push(criteria.booking_status);
+  }
+
+  if (criteria.payment_status) {
+    whereClauses.push("b.payment_status = ?");
+    queryValues.push(criteria.payment_status);
+  }
+
+  if (criteria.from_date) {
+    whereClauses.push("DATE(b.created_at) >= ?");
+    queryValues.push(criteria.from_date);
+  }
+
+  if (criteria.to_date) {
+    whereClauses.push("DATE(b.created_at) <= ?");
+    queryValues.push(criteria.to_date);
+  }
+
+  if (criteria.user_id) {
+    whereClauses.push("b.user_id = ?");
+    queryValues.push(criteria.user_id);
+  }
+
+  if (criteria.store_id) {
+    whereClauses.push("b.assigned_store_id = ?");
+    queryValues.push(criteria.store_id);
+  }
+
+  if (criteria.q) {
+    const keyword = `%${criteria.q}%`;
+    whereClauses.push(`
+      (b.bike_brand LIKE ? OR
+       b.bike_model LIKE ? OR
+       b.service_type LIKE ? OR
+       b.issue_description LIKE ? OR
+       u.name LIKE ?)
+    `);
+    queryValues.push(keyword, keyword, keyword, keyword, keyword);
+  }
+
+  if (whereClauses.length > 0) {
+    sql += " WHERE " + whereClauses.join(" AND ");
+  }
+
+  sql += " ORDER BY b.created_at DESC";
+
+  const [rows] = await pool.query(sql, queryValues);
+
+  for (const b of rows) {
+    b.items = await getBookingItems(b.booking_id);
+  }
+  return rows;
+}
+
+/**
+ * Update booking status and/or assigned_store_id
+ */
+async function updateBookingStatus(bookingId, newStatus, assignedStoreId) {
+  let setClauses = [];
+  let queryValues = [];
+
+  if (newStatus !== undefined) {
+    setClauses.push("booking_status = ?");
+    queryValues.push(newStatus);
+  }
+
+  if (assignedStoreId !== undefined) {
+    setClauses.push("assigned_store_id = ?");
+    queryValues.push(assignedStoreId);
+  }
+
+  if (setClauses.length === 0) return true;
+
+  const sql = `UPDATE bookings SET ${setClauses.join(", ")} WHERE booking_id = ?`;
+  queryValues.push(bookingId);
+
+  const [result] = await pool.query(sql, queryValues);
+  return result.affectedRows > 0;
+}
+
+module.exports = {
+  fetchUserDetails,
+  createBookingCashWithItems,
+  getAllBookings,
+  getBookingById,
+  getBookingsByUserId,
+  getBookingsByStoreId,
+  searchBookings,
+  updateBookingStatus,
+  getBookingItems,
 };

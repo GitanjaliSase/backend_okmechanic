@@ -58,11 +58,22 @@ exports.verifyOtpAndRegister = async (req, res) => {
     // Clean up the temporary OTP record
     const sqlDeleteOtp = 'DELETE FROM otps WHERE phone = ?';
     await db.execute(sqlDeleteOtp, [phone]);
+const [rows] = await db.execute(
+      "SELECT user_id, name, phone, alt_phone, email, address FROM Users WHERE user_id = ?",
+      [result.insertId]
+    );
+     const user = rows[0];
+      const token = jwt.sign(
+      { userId: user.user_id, phone: user.phone },
+      process.env.JWT_SECRET || "your_secret_key",
+      { expiresIn: "5h" }
+    );
 
     res.status(201).json({
       message: 'Customer registered successfully.',
-      userId: result.insertId
-    });
+      token,
+      user,
+        });
 
   } catch (error) {
     console.error('Error in verifyOtpAndRegister:', error);
@@ -100,6 +111,14 @@ exports.verifyOtpAndLogin = async (req, res) => {
     const sqlGetUser = 'SELECT user_id, name, phone FROM Users WHERE phone = ?';
     const [user] = await db.execute(sqlGetUser, [phone]);
 
+
+      const [users] = await db.execute(
+      "SELECT user_id, name, phone, alt_phone, email, address FROM Users WHERE phone = ?",
+      [phone]
+    );
+    if (users.length === 0) return res.status(404).json({ message: "User not found. Please register first." });
+
+    const userData = users[0];
     // 3. Clean up the temporary OTP record
     const sqlDeleteOtp = 'DELETE FROM otps WHERE phone = ?';
     await db.execute(sqlDeleteOtp, [phone]);
@@ -113,7 +132,8 @@ exports.verifyOtpAndLogin = async (req, res) => {
 
     res.status(200).json({
       message: 'Login successful.',
-      token: token
+      token: token,
+      user:userData,
     });
 
   } catch (error) {
@@ -171,7 +191,7 @@ exports.getUserById = async (req, res) => {
   const { id } = req.params;
 
   try {
-    const sqlQuery = 'SELECT user_id, name, phone, email, address, profile_pic FROM Users WHERE user_id = ?';
+    const sqlQuery = 'SELECT user_id, name, phone, email, address FROM Users WHERE user_id = ?';
     const [user] = await db.execute(sqlQuery, [id]);
 
     if (user.length === 0) {
@@ -209,5 +229,54 @@ exports.updateUserStatus = async (req, res) => {
   } catch (error) {
     console.error('Error updating user status:', error);
     res.status(500).json({ message: 'Error updating user status.', error: error.message });
+  }
+};
+
+
+
+
+
+// GET /api/auth/profile
+exports.getProfile = async (req, res) => {
+  try {
+    const userId = req.user.userId;
+
+    const [rows] = await db.execute(
+      "SELECT user_id, name, phone, alt_phone AS alternateNumber, email, address FROM Users WHERE user_id = ?",
+      [userId]
+    );
+
+    if (!rows.length) return res.status(404).json({ message: "User not found" });
+
+    return res.status(200).json({ success: true, data: rows[0] });
+  } catch (err) {
+    return res.status(500).json({ message: "Failed to load profile", error: err.message });
+  }
+};
+
+// PUT /api/auth/profile
+exports.updateProfile = async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const { name, address, alternateNumber} = req.body;
+
+    await db.execute(
+      "UPDATE Users SET name=?, address=?, alt_phone=? WHERE user_id=?",
+      [
+        name ?? null,
+        address ?? null,
+        alternateNumber ?? null,
+        userId,
+      ]
+    );
+
+    const [rows] = await db.execute(
+      "SELECT user_id, name, phone, alt_phone AS alternateNumber, email, address FROM Users WHERE user_id = ?",
+      [userId]
+    );
+
+    return res.status(200).json({ success: true, data: rows[0] });
+  } catch (err) {
+    return res.status(500).json({ message: "Failed to update profile", error: err.message });
   }
 };
